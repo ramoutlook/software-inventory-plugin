@@ -31,6 +31,15 @@ Resources
 // Find each VM's NIC
 | mv-expand NIC = NICs
 | extend NICId = tolower(tostring(NIC.id))
+| extend vmName = tostring(name), appLower = tolower(tostring(tags['Application Name']))
+| where tolower(resourceGroup) !contains 'databricks'
+| where tolower(resourceGroup) !contains '-adb'
+| where strlen(vmName) != 32
+| where tolower(vmName) !contains 'golden'
+| where appLower !contains 'domain controller'
+| where appLower !contains 'commvault'
+| where appLower !contains 'accops'
+| where tostring(tags['Operating system']) !in~ ('Fortinet Virtual Appliance', 'Vaultize Virtual Appliance', 'Virtual Appliance', 'Forcepoint Virtual Appliance', 'Routers/FW', 'INET CSR/FW', 'Nessus Virtual Appliance', 'Thales virtual appliance', 'Citrix Virtual Appliance', 'Zenith Virtual Appliance', 'Zscaler Virtual Appliance', 'ZIA_NSS Virtual machine', 'IBM Virtual Appliance')
 
 // Find private IP addresses attached to each NIC
 | join kind=leftouter (
