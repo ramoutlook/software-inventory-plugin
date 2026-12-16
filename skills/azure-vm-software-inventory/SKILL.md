@@ -103,15 +103,23 @@ Collect at least:
 
 Full package inventories exceed the normal Run Command response limit. Do not claim a full inventory from truncated stdout.
 
-Preferred order:
+Use the approved inventory loader destination for normalized machine records:
 
-1. Managed Run Command with `--output-blob-uri` to an existing approved blob SAS URI.
-2. An existing approved collection pipeline or Log Analytics custom table.
-3. For a two-machine pilot only, return bounded samples and counts through invoke output.
+- Storage account: `taliccloudopsstorage`
+- Subscription: `69c09498-6e2e-4aad-a2bb-48a1eb067773`
+- Resource group: `talic-cloudops`
+- Input container: `sre-inventory`
+- Accepted suffixes: `.json`, `.jsonl`, `.ndjson`
+- Preferred format: JSONL with one complete machine object per line
+- Loader result: container `inventory`, blob `loads/<input-file-name>.result.json`
 
-Name each raw output file:
+Authenticate with the existing managed identity and data-plane RBAC; use `--auth-mode login`. Do not use account keys or generate a SAS token. Before the first upload, verify that principal `04169f32-4e8c-479c-9608-826b7ce58aaf` has `Storage Blob Data Contributor` on the `sre-inventory` container and that the execution environment can reach the storage private endpoint or permitted network path. Do not create or change RBAC or networking unless the user explicitly requests it.
+
+Raw collector output can use an existing approved staging mechanism. Name each raw output file:
 
 `<subscription-id>__<resource-group>__<vm-resource-name>.txt`
+
+Because `__` can occur in Azure resource names, the normalizer detects generated-key collisions and fails instead of associating output with the wrong `ResourceId`. If a collision occurs, use a manifest keyed by canonical `ResourceId` or migrate the raw naming convention before collection.
 
 The collectors end successful output with `SI_END<TAB>1`. Missing completion markers are `Partial`, never `Collected`.
 
@@ -157,14 +165,49 @@ Use these classifications:
 
 Never claim public or remote exploitability from a local listener alone.
 
-## Normalize and report
+## Normalize, upload and report
 
 Run [scripts/normalize-inventory.py](scripts/normalize-inventory.py) against the VM inventory CSV and raw collector directory. It produces:
 
 - `machine-coverage.csv`: one row per Azure VM with collection status.
 - `software-inventory.csv`: one row per software/runtime/feature/service/listener record, enriched with Azure context.
+- `software-inventory.jsonl`: one complete loader-compatible machine object per line.
 
-The canonical fields are documented in [schemas/software-inventory-columns.json](schemas/software-inventory-columns.json).
+The JSONL contains canonical `resourceId`, `hostname`, `privateIps`/`ipAddresses`, Azure context, collection state, OS details and arrays for `software`, `runtimes`, `roles`, `services`, `listeners`, `patches`, `containers` and `other`. Only machines with `Collected` status are emitted. Never upload `Partial`, failed, mismatched, offline, unsupported or uncollected records because the loader replaces prior machine state.
+
+Use a collision-resistant blob name ending in `.jsonl`, for example:
+
+`software-inventory-<UTC-YYYYMMDDTHHMMSSZ>-<run-id>.jsonl`
+
+Upload only after local JSONL validation, `summary.json` reports `"loaderReady": true` with `loaderMachineRecords` greater than zero, and approval of the blob write. Never upload a zero-byte/empty JSONL file:
+
+```bash
+az storage blob upload \
+  --account-name taliccloudopsstorage \
+  --container-name sre-inventory \
+  --name "$BLOB_NAME" \
+  --file "$JSONL_FILE" \
+  --auth-mode login \
+  --overwrite false \
+  --subscription 69c09498-6e2e-4aad-a2bb-48a1eb067773
+```
+
+After Event Grid processing, retrieve the result with managed-identity authentication:
+
+```bash
+az storage blob download \
+  --account-name taliccloudopsstorage \
+  --container-name inventory \
+  --name "loads/${BLOB_NAME}.result.json" \
+  --file "${BLOB_NAME}.result.json" \
+  --auth-mode login \
+  --overwrite true \
+  --subscription 69c09498-6e2e-4aad-a2bb-48a1eb067773
+```
+
+Verify accepted/rejected counts and individual rejection messages. Do not report ingestion success from upload success alone. Reading the result requires blob data read access on the `inventory` container; report a missing permission rather than broadening scope automatically. Preserve the local CSV and summary outputs for machines excluded from the loader JSONL.
+
+The canonical CSV and loader JSONL fields are documented in [schemas/software-inventory-columns.json](schemas/software-inventory-columns.json).
 
 Every report must include:
 

@@ -54,6 +54,22 @@ SI_COLUMNS = [
 ]
 
 APPLIANCE_NAMES = ("fortios", "freebsd", "flatcar", "gaia")
+LOADER_SCHEMA_VERSION = "azure-vm-software-inventory/1.0"
+LOADER_SUFFIXES = {".jsonl", ".ndjson"}
+LOADER_BUCKETS = (
+    "software", "runtimes", "roles", "services", "listeners", "patches", "containers", "other"
+)
+CATEGORY_BUCKET = {
+    "software": "software",
+    "runtime": "runtimes",
+    "windows-feature": "roles",
+    "web-server": "roles",
+    "service": "services",
+    "listener": "listeners",
+    "patch": "patches",
+    "container-runtime": "containers",
+    "container-image": "containers",
+}
 
 
 def first(row: dict[str, str], aliases: list[str]) -> str:
@@ -137,15 +153,108 @@ def write_csv(path: Path, columns: list[str], rows: list[dict[str, str]]) -> Non
         writer.writerows(rows)
 
 
+def loader_item(row: dict[str, str]) -> dict[str, str]:
+    return {
+        "category": row.get("Category", ""),
+        "name": row.get("Name", ""),
+        "version": row.get("Version", ""),
+        "vendor": row.get("Vendor", ""),
+        "architecture": row.get("Architecture", ""),
+        "state": row.get("State", ""),
+        "evidence": row.get("Evidence", ""),
+        "path": row.get("Path", ""),
+        "port": row.get("Port", ""),
+        "protocol": row.get("Protocol", ""),
+        "details": row.get("Details", ""),
+        "resourceId": row.get("ResourceId", ""),
+    }
+
+
+def build_loader_records(
+    coverage_rows: list[dict[str, str]], inventory_rows: list[dict[str, str]]
+) -> list[dict[str, object]]:
+    inventory_by_resource: dict[str, list[dict[str, str]]] = defaultdict(list)
+    for row in inventory_rows:
+        inventory_by_resource[row["ResourceId"].lower()].append(row)
+
+    result: list[dict[str, object]] = []
+    for machine in coverage_rows:
+        if machine["CollectionStatus"] != "Collected":
+            continue
+        resource_id = machine["ResourceId"]
+        private_ips = sorted({value.strip() for value in machine["PrivateIP"].split(",") if value.strip()})
+        buckets: dict[str, list[dict[str, str]]] = {name: [] for name in LOADER_BUCKETS}
+        for row in inventory_by_resource.get(resource_id.lower(), []):
+            bucket = CATEGORY_BUCKET.get(row.get("Category", "").lower(), "other")
+            buckets[bucket].append(loader_item(row))
+        hostname = machine["HostName"] or machine["VMResourceName"]
+        result.append({
+            "schemaVersion": LOADER_SCHEMA_VERSION,
+            "collectionTimeUtc": machine["CollectionTimeUtc"],
+            "resourceId": resource_id,
+            "hostname": hostname,
+            "privateIps": private_ips,
+            "ipAddresses": private_ips,
+            "collection": {
+                "status": machine["CollectionStatus"],
+                "message": machine["CollectionMessage"],
+            },
+            "azure": {
+                "subscription": machine["Subscription"],
+                "subscriptionId": machine["SubscriptionId"],
+                "resourceGroup": machine["ResourceGroup"],
+                "vmResourceName": machine["VMResourceName"],
+                "location": machine["Location"],
+                "environment": machine["Environment"],
+                "environmentBasis": machine["EnvironmentBasis"],
+                "environmentConflict": machine["EnvironmentConflict"].lower() == "true",
+                "applicationName": machine["ApplicationName"],
+                "applicationOwner": machine["ApplicationOwner"],
+                "tdabOwner": machine["TDABOwner"],
+                "role": machine["Role"],
+            },
+            "os": {
+                "type": machine["OSType"],
+                "name": machine["OSName"],
+                "powerState": machine["PowerState"],
+            },
+            **buckets,
+        })
+    return result
+
+
+def write_jsonl(path: Path, rows: list[dict[str, object]]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8", newline="\n") as handle:
+        for row in rows:
+            handle.write(json.dumps(row, separators=(",", ":"), ensure_ascii=True) + "\n")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--vm-csv", required=True, type=Path)
     parser.add_argument("--raw-dir", required=True, type=Path)
     parser.add_argument("--out-dir", required=True, type=Path)
+    parser.add_argument(
+        "--loader-jsonl",
+        type=Path,
+        help="Loader-ready JSONL path; defaults to <out-dir>/software-inventory.jsonl",
+    )
     args = parser.parse_args()
+    if args.loader_jsonl and args.loader_jsonl.suffix.lower() not in LOADER_SUFFIXES:
+        parser.error("--loader-jsonl must end in .jsonl or .ndjson")
 
     machines = load_machines(args.vm_csv)
-    machine_by_key = {file_key(machine): machine for machine in machines}
+    machine_by_key: dict[str, dict[str, str]] = {}
+    for machine in machines:
+        key = file_key(machine)
+        existing = machine_by_key.get(key)
+        if existing and existing["ResourceId"].lower() != machine["ResourceId"].lower():
+            parser.error(
+                f"ambiguous raw filename key {key!r} maps to multiple ResourceIds; "
+                "use a ResourceId manifest or change the raw naming convention"
+            )
+        machine_by_key[key] = machine
     collected: dict[str, int] = defaultdict(int)
     completed: dict[str, bool] = defaultdict(bool)
     resource_id_mismatch: set[str] = set()
@@ -229,6 +338,9 @@ def main() -> int:
 
     write_csv(args.out_dir / "machine-coverage.csv", MACHINE_COLUMNS, coverage_rows)
     write_csv(args.out_dir / "software-inventory.csv", INVENTORY_COLUMNS, inventory_rows)
+    loader_path = args.loader_jsonl or args.out_dir / "software-inventory.jsonl"
+    loader_records = build_loader_records(coverage_rows, inventory_rows)
+    write_jsonl(loader_path, loader_records)
 
     known_keys = set(machine_by_key)
     raw_keys = {path.stem.lower() for path in args.raw_dir.glob("*.txt")}
@@ -237,6 +349,10 @@ def main() -> int:
         "collectionTimeUtc": now,
         "uniqueMachines": len(machines),
         "inventoryRecords": len(inventory_rows),
+        "loaderMachineRecords": len(loader_records),
+        "loaderExcludedMachines": len(machines) - len(loader_records),
+        "loaderReady": bool(loader_records),
+        "loaderJsonl": str(loader_path),
         "unmatchedRawFiles": sorted(raw_keys - known_keys),
         "unmatchedStatusFiles": sorted(status_keys - known_keys),
         "statusCounts": dict(sorted(

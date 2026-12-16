@@ -62,7 +62,9 @@ def main() -> int:
         prefix = f"{base['SubscriptionId']}__rg-prod__"
         complete_resource_id = rows[0]["ResourceId"]
         (raw / f"{prefix}vm-complete.txt").write_text(
-            f"SI\tsoftware\tExample\t1.2.3\tVendor\tx86_64\tInstalled\trpm\t\t\t\t\t{complete_resource_id}\nSI_END\t1\n",
+            f"SI\tsoftware\tExample\t1.2.3\tVendor\tx86_64\tInstalled\trpm\t\t\t\t\t{complete_resource_id}\n"
+            f"SI\toperating-system\tRHEL\t9.8\tRed Hat\tx86_64\tActive\t/etc/os-release\t\t\t\t\t{complete_resource_id}\n"
+            "SI_END\t1\n",
             encoding="utf-8",
         )
         (raw / f"{prefix}vm-complete.status.json").write_text(json.dumps({
@@ -108,6 +110,52 @@ def main() -> int:
         assert mismatch["CollectionStatus"] == "Failed"
         assert "ResourceId" in mismatch["CollectionMessage"]
         assert not any(row["Name"] == "WrongHostProduct" for row in inventory)
+
+        loader_lines = (out / "software-inventory.jsonl").read_text(encoding="utf-8").splitlines()
+        assert len(loader_lines) == 1
+        loader = json.loads(loader_lines[0])
+        assert loader["schemaVersion"] == "azure-vm-software-inventory/1.0"
+        assert loader["resourceId"] == complete_resource_id
+        assert loader["hostname"] == "vm-complete"
+        assert loader["privateIps"] == ["10.0.0.4", "10.0.0.5"]
+        assert loader["ipAddresses"] == loader["privateIps"]
+        assert loader["collection"]["status"] == "Collected"
+        assert loader["software"][0]["name"] == "Example"
+        assert loader["software"][0]["resourceId"] == complete_resource_id
+        assert loader["other"][0]["category"] == "operating-system"
+        assert not any(json.loads(line)["hostname"] == "vm-partial" for line in loader_lines)
+        assert summary["loaderMachineRecords"] == 1
+        assert summary["loaderExcludedMachines"] == 5
+        assert summary["loaderReady"] is True
+        assert Path(summary["loaderJsonl"]).suffix == ".jsonl"
+
+        invalid = subprocess.run([
+            sys.executable, str(NORMALIZER), "--vm-csv", str(vm_csv),
+            "--raw-dir", str(raw), "--out-dir", str(out),
+            "--loader-jsonl", str(out / "invalid.txt"),
+        ], capture_output=True, text=True)
+        assert invalid.returncode != 0
+        assert "must end in .jsonl or .ndjson" in invalid.stderr
+
+        collision_csv = root / "collisions.csv"
+        collision_rows = []
+        for resource_group, vm_name in (("rg__part", "vm"), ("rg", "part__vm")):
+            row = dict(base)
+            row["ResourceGroup"] = resource_group
+            row["VMResourceName"] = vm_name
+            row["HostName"] = vm_name
+            row["ResourceId"] = (
+                f"/subscriptions/{base['SubscriptionId']}/resourceGroups/{resource_group}"
+                f"/providers/Microsoft.Compute/virtualMachines/{vm_name}"
+            )
+            collision_rows.append(row)
+        write_csv(collision_csv, collision_rows)
+        collision = subprocess.run([
+            sys.executable, str(NORMALIZER), "--vm-csv", str(collision_csv),
+            "--raw-dir", str(raw), "--out-dir", str(out),
+        ], capture_output=True, text=True)
+        assert collision.returncode != 0
+        assert "ambiguous raw filename key" in collision.stderr
         print("normalizer-tests-ok")
     return 0
 

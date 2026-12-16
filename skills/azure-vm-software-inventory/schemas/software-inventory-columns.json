@@ -16,5 +16,20 @@
   "categories": [
     "software", "runtime", "windows-feature", "web-server", "service", "listener",
     "patch", "container-runtime", "container-image", "operating-system", "collection-gap"
-  ]
+  ],
+  "loaderJsonl": {
+    "schemaVersion": "azure-vm-software-inventory/1.0",
+    "oneMachinePerLine": true,
+    "includedCollectionStatuses": ["Collected"],
+    "topLevelFields": [
+      "schemaVersion", "collectionTimeUtc", "resourceId", "hostname", "privateIps",
+      "ipAddresses", "collection", "azure", "os", "software", "runtimes", "roles",
+      "services", "listeners", "patches", "containers", "other"
+    ],
+    "itemFields": [
+      "category", "name", "version", "vendor", "architecture", "state", "evidence",
+      "path", "port", "protocol", "details", "resourceId"
+    ],
+    "acceptedOutputSuffixes": [".jsonl", ".ndjson"]
+  }
 }
