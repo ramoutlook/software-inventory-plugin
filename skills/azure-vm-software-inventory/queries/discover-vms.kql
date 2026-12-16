@@ -1,0 +1,106 @@
+Resources
+| where type =~ 'microsoft.compute/virtualmachines'
+
+// Exclude Databricks-managed VMs
+| where resourceGroup !startswith 'databricks-rg-'
+| where tostring(tags['Vendor']) !~ 'Databricks'
+| where isempty(tostring(tags['DatabricksEnvironment']))
+
+// Read VM details before joining the NIC
+| extend
+    HostName = coalesce(
+        tostring(properties.extended.instanceView.computerName),
+        tostring(properties.osProfile.computerName),
+        name
+    ),
+    OSType = tostring(properties.storageProfile.osDisk.osType),
+    OSName = tostring(properties.extended.instanceView.osName),
+    VMSize = tostring(properties.hardwareProfile.vmSize),
+    PowerState = tostring(properties.extended.instanceView.powerState.displayStatus),
+    PowerStateCode = tostring(properties.extended.instanceView.powerState.code),
+    EnvironmentTag = tostring(tags['Environment']),
+    ApplicationName = tostring(tags['Application Name']),
+    ApplicationOwner = tostring(tags['Application Owner Name']),
+    TDABOwner = tostring(tags['TDAB Owner']),
+    Role = tostring(tags['Role']),
+    OSDiskSizeGiB = tostring(properties.storageProfile.osDisk.diskSizeGB),
+    DataDisks = properties.storageProfile.dataDisks,
+    NICs = properties.networkProfile.networkInterfaces,
+    SubscriptionId = tostring(subscriptionId)
+
+// Find each VM's NIC
+| mv-expand NIC = NICs
+| extend NICId = tolower(tostring(NIC.id))
+
+// Find private IP addresses attached to each NIC
+| join kind=leftouter (
+    Resources
+    | where type =~ 'microsoft.network/networkinterfaces'
+    | mv-expand IPConfiguration = properties.ipConfigurations
+    | project
+        NICId = tolower(id),
+        PrivateIP = tostring(IPConfiguration.properties.privateIPAddress)
+) on NICId
+
+// Apply the agreed environment convention and retain conflicting evidence for review.
+| extend
+    PrefixEnvironment = case(
+        tolower(name) startswith 'tcnp-' or tolower(resourceGroup) startswith 'tcnp-', 'Prod',
+        tolower(name) startswith 'tcnu-' or tolower(resourceGroup) startswith 'tcnu-', 'Non-prod',
+        ''
+    ),
+    TagEnvironment = case(
+        tolower(EnvironmentTag) in ('prod', 'production', 'prd'), 'Prod',
+        tolower(EnvironmentTag) in (
+            'non-prod', 'nonprod', 'uat', 'dev', 'development',
+            'test', 'testing', 'qa', 'staging'
+        ), 'Non-prod',
+        ''
+    )
+| extend
+    Environment = case(
+        isnotempty(PrefixEnvironment), PrefixEnvironment,
+        isnotempty(TagEnvironment), TagEnvironment,
+        'Unknown'
+    ),
+    EnvironmentBasis = case(
+        isnotempty(PrefixEnvironment), 'TCNP/TCNU naming prefix',
+        isnotempty(TagEnvironment), 'Environment tag',
+        'No recognized convention'
+    ),
+    EnvironmentConflict = isnotempty(PrefixEnvironment) and isnotempty(TagEnvironment) and PrefixEnvironment != TagEnvironment
+
+// Add the subscription display name.
+| join kind=leftouter (
+    ResourceContainers
+    | where type =~ 'microsoft.resources/subscriptions'
+    | project SubscriptionId = tostring(subscriptionId), Subscription = name
+) on SubscriptionId
+
+| project
+    Environment,
+    EnvironmentBasis,
+    EnvironmentConflict,
+    EnvironmentTag,
+    Subscription,
+    HostName,
+    VMResourceName = name,
+    PrivateIP,
+    OSType,
+    OSName,
+    VMSize,
+    PowerState,
+    PowerStateCode,
+    ApplicationName,
+    ApplicationOwner,
+    TDABOwner,
+    Role,
+    OSDiskSizeGiB,
+    DataDisks,
+    SubscriptionId,
+    ResourceGroup = resourceGroup,
+    Location = location,
+    Tags = tags,
+    VMProperties = properties,
+    ResourceId = id
+| order by Environment asc, OSType asc, HostName asc

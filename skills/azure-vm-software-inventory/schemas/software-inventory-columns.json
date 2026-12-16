@@ -1,0 +1,20 @@
+{
+  "machineColumns": [
+    "CollectionTimeUtc", "CollectionStatus", "CollectionMessage", "Environment",
+    "EnvironmentBasis", "EnvironmentConflict", "Subscription", "SubscriptionId",
+    "ResourceGroup", "VMResourceName", "HostName", "PrivateIP", "OSType", "OSName",
+    "PowerState", "Location", "ApplicationName", "ApplicationOwner", "TDABOwner", "Role",
+    "ResourceId"
+  ],
+  "inventoryColumns": [
+    "CollectionTimeUtc", "Environment", "EnvironmentBasis", "EnvironmentConflict",
+    "Subscription", "SubscriptionId", "ResourceGroup", "VMResourceName", "HostName",
+    "PrivateIP", "OSType", "OSName", "ApplicationName", "ApplicationOwner", "TDABOwner",
+    "Role", "Category", "Name", "Version", "Vendor", "Architecture", "State", "Evidence",
+    "Path", "Port", "Protocol", "Details", "ResourceId"
+  ],
+  "categories": [
+    "software", "runtime", "windows-feature", "web-server", "service", "listener",
+    "patch", "container-runtime", "container-image", "operating-system", "collection-gap"
+  ]
+}

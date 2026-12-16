@@ -1,0 +1,5 @@
+{
+  "name": "azure-vm-software-inventory",
+  "description": "Discover Azure VMs and build a vulnerability-response software inventory across Windows and Linux, including runtimes, server roles, services, listeners, patches, and containers.",
+  "skills": ["skills/"]
+}

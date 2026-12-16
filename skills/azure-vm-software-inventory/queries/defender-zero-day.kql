@@ -1,0 +1,15 @@
+// Run in Microsoft Defender XDR Advanced Hunting, not Azure Resource Graph.
+
+// Find devices with a named product or runtime.
+DeviceTvmSoftwareInventory
+| where SoftwareName contains "PRODUCT_NAME"
+| project DeviceName, OSPlatform, OSVersion, SoftwareVendor, SoftwareName,
+          SoftwareVersion, ProductCodeCpe, EndOfSupportStatus, EndOfSupportDate
+| order by DeviceName asc
+
+// Find devices affected by a specific CVE.
+DeviceTvmSoftwareVulnerabilities
+| where CveId =~ "CVE-YYYY-NNNNN"
+| project DeviceName, OSPlatform, OSVersion, SoftwareVendor, SoftwareName,
+          SoftwareVersion, CveId, VulnerabilitySeverityLevel, RecommendedSecurityUpdate
+| order by VulnerabilitySeverityLevel desc, DeviceName asc
